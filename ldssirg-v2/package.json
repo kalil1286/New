@@ -1,0 +1,12 @@
+{
+  "name": "ldssirg-v2",
+  "version": "1.0.0",
+  "private": true,
+  "description": "LDSSIRG social network with a small Node.js server-side JSON database.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

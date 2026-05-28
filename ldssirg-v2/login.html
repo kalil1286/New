@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вход / ЛДССИРГ</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="flag.png">
+</head>
+<body>
+
+<div class="auth-page">
+  <div class="auth-card">
+    <div class="auth-brand">
+      <img src="flag.png" alt="">
+      <h1 id="brand-name">ЛДССИРГ</h1>
+      <p id="brand-sub"></p>
+    </div>
+
+    <div class="auth-tabs">
+      <button class="auth-tab active" id="tab-login" onclick="showMode('login')">Вход</button>
+      <button class="auth-tab" id="tab-register" onclick="showMode('register')">Регистрация</button>
+    </div>
+
+    <form id="login-form" onsubmit="doLogin(event)">
+      <label class="auth-lbl" for="l-user" style="display:block;font-size:13px;color:var(--muted);margin-bottom:6px">Логин</label>
+      <input type="text" id="l-user" class="input" placeholder="ваш_логин" autocomplete="username">
+
+      <label class="auth-lbl" for="l-pass" style="display:block;font-size:13px;color:var(--muted);margin:14px 0 6px">Пароль</label>
+      <input type="password" id="l-pass" class="input" placeholder="••••••••" autocomplete="current-password">
+
+      <div class="error-msg" id="l-err" style="display:none;margin-top:12px"></div>
+
+      <button type="submit" class="btn btn-full" style="margin-top:18px">Войти</button>
+    </form>
+
+    <form id="reg-form" style="display:none" onsubmit="doRegister(event)">
+      <label style="display:block;font-size:13px;color:var(--muted);margin-bottom:6px">
+        Логин <span style="font-size:11px">(3–20 символов, буквы/цифры/_)</span>
+      </label>
+      <input type="text" id="r-user" class="input" placeholder="moi_login" autocomplete="username">
+
+      <label style="display:block;font-size:13px;color:var(--muted);margin:14px 0 6px">
+        Пароль <span style="font-size:11px">(минимум 4 символа)</span>
+      </label>
+      <input type="password" id="r-pass" class="input" placeholder="••••••••" autocomplete="new-password">
+
+      <div class="error-msg" id="r-err" style="display:none;margin-top:12px"></div>
+
+      <button type="submit" class="btn btn-full" style="margin-top:18px">Создать аккаунт</button>
+    </form>
+
+    <div style="text-align:center;margin-top:8px">
+      <a href="login.html" style="color:var(--muted);font-size:13px">← На главную</a>
+    </div>
+  </div>
+</div>
+
+<script src="storage.js"></script>
+<script src="auth.js"></script>
+<script src="db.js"></script>
+<script>
+DB.init();
+
+document.getElementById('brand-name').textContent = DB.C('site.name');
+document.getElementById('brand-sub').textContent = DB.C('login.welcome');
+
+function safeBackUrl(){
+  const back = new URLSearchParams(location.search).get('back') || 'index.html?tab=feed';
+  const url = back.trim();
+  if(!url || /(^|\/)login\.html(\?|#|$)/i.test(url)) return 'index.html?tab=feed';
+  return url;
+}
+
+const backUrl = safeBackUrl();
+
+if(AUTH.isLogged()){
+  location.href = backUrl;
+}
+
+function showMode(mode){
+  document.getElementById('login-form').style.display = mode==='login' ? '' : 'none';
+  document.getElementById('reg-form').style.display   = mode==='register' ? '' : 'none';
+  document.getElementById('tab-login').classList.toggle('active',mode==='login');
+  document.getElementById('tab-register').classList.toggle('active',mode==='register');
+  document.getElementById(mode==='login'?'l-user':'r-user').focus();
+}
+
+function doLogin(e){
+  e.preventDefault();
+  const u = document.getElementById('l-user').value.trim();
+  const p = document.getElementById('l-pass').value;
+  const err = document.getElementById('l-err');
+  err.style.display='none';
+  const r = AUTH.login(u,p);
+  if(r.ok){
+    location.href = backUrl;
+  } else {
+    err.textContent = r.msg;
+    err.style.display = '';
+  }
+  return false;
+}
+
+function doRegister(e){
+  e.preventDefault();
+  const u = document.getElementById('r-user').value.trim();
+  const p = document.getElementById('r-pass').value;
+  const err = document.getElementById('r-err');
+  err.style.display='none';
+  const r = AUTH.register(u,p);
+  if(r.ok){
+    location.href = backUrl;
+  } else {
+    err.textContent = r.msg;
+    err.style.display = '';
+  }
+  return false;
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ЛДССИРГ</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="flag.png">
+</head>
+<body>
+
+<div id="app-root"></div>
+
+<!-- Модал поста -->
+<div class="modal-overlay" id="post-modal" onclick="closeModal(event)">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="modal-head">
+      <button class="modal-close" onclick="closeModal()" title="Закрыть">✕</button>
+      <h3>Пост</h3>
+    </div>
+    <div id="modal-post-body"></div>
+    <div id="modal-comments"></div>
+    <div id="modal-compose-wrap" style="display:none">
+      <div class="compose" style="border-top:1px solid var(--border)">
+        <div id="modal-ava"></div>
+        <div class="compose-body">
+          <textarea id="modal-comment-text" maxlength="500" rows="2" placeholder="Ваш ответ..."></textarea>
+          <div class="compose-bar">
+            <div class="compose-meta">
+              <span id="modal-comment-count">0/500</span>
+            </div>
+            <button class="btn" onclick="submitComment()">Ответить</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="storage.js"></script>
+<script src="auth.js"></script>
+<script src="db.js"></script>
+<script src="ui.js"></script>
+<script>
+/* ── инициализация ── */
+DB.init();
+const ME = AUTH.current();
+
+/* Главный контент страницы */
+const params = new URLSearchParams(location.search);
+const initialTab = params.get('tab') || 'feed';
+
+document.title = 'Главная / ' + DB.C('site.name');
+
+UI.setupLayout({
+  active: initialTab==='notifs' ? 'notif' : 'home',
+  mainHTML: `
+    <div class="header">
+      <div class="header-title" id="page-title">Главная</div>
+      <div class="tabs" id="page-tabs"></div>
+    </div>
+
+    <div id="compose-box-wrap" style="display:none">
+      <div class="compose" id="compose-box">
+        <div id="compose-ava"></div>
+        <div class="compose-body">
+          <textarea id="compose-text" maxlength="1000" rows="1" placeholder="${DB.esc(DB.C('compose.placeholder'))}"></textarea>
+          <div class="compose-images" id="compose-images"></div>
+          <div class="compose-bar">
+            <div class="compose-meta">
+              <div class="compose-toggle" id="compose-toggle">
+                <button type="button" class="compose-toggle-btn active" data-type="feed" onclick="setComposeType('feed')">В ленту</button>
+                <button type="button" class="compose-toggle-btn" data-type="official" id="opt-official" style="display:none" onclick="setComposeType('official')">Официальное</button>
+              </div>
+              <button type="button" class="compose-icon-btn" onclick="document.getElementById('compose-photo-input').click()" title="Добавить фото">${AUTH.ICONS.image}</button>
+              <span class="compose-count" id="compose-count">0</span>
+            </div>
+            <button class="btn" id="compose-submit" onclick="submitPost()" disabled>Опубликовать</button>
+          </div>
+          <input type="file" id="compose-photo-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+          <input type="hidden" id="compose-type" value="feed">
+        </div>
+      </div>
+    </div>
+
+    <div id="feed-container"></div>
+  `
+});
+
+/* ── compose ── */
+let composeImages = [];
+const composeBoxWrap = document.getElementById('compose-box-wrap');
+if(ME){
+  composeBoxWrap.style.display='';
+  document.getElementById('compose-ava').innerHTML = AUTH.avatarHTML(ME);
+  document.getElementById('modal-ava').innerHTML = AUTH.avatarHTML(ME,'sm');
+  if(AUTH.isOfficial()){
+    document.getElementById('opt-official').style.display='';
+  }
+  const ta=document.getElementById('compose-text');
+  const cnt=document.getElementById('compose-count');
+  const sub=document.getElementById('compose-submit');
+  const fileInput=document.getElementById('compose-photo-input');
+  ta.addEventListener('input',()=>{
+    updateComposeState();
+    // auto-grow
+    ta.style.height='auto';
+    ta.style.height = Math.min(ta.scrollHeight, 300)+'px';
+  });
+  ta.addEventListener('keydown',(e)=>{
+    if((e.ctrlKey||e.metaKey) && e.key==='Enter'){ submitPost(); }
+  });
+  fileInput.addEventListener('change', handleComposePhotos);
+}
+
+function updateComposeState(){
+  const ta=document.getElementById('compose-text');
+  const cnt=document.getElementById('compose-count');
+  const sub=document.getElementById('compose-submit');
+  if(!ta || !cnt || !sub) return;
+  const len = ta.value.length;
+  cnt.textContent = len;
+  cnt.classList.toggle('warn', len>800 && len<=1000);
+  cnt.classList.toggle('over', len>1000);
+  sub.disabled = (!ta.value.trim() && composeImages.length===0) || len>1000;
+}
+
+function renderComposeImages(){
+  const box=document.getElementById('compose-images');
+  if(!box) return;
+  box.innerHTML = composeImages.map((src,i)=>`
+    <div class="compose-image">
+      <img src="${DB.esc(src)}" alt="">
+      <button type="button" class="compose-image-remove" onclick="removeComposeImage(${i})" title="Удалить фото">×</button>
+    </div>
+  `).join('');
+  updateComposeState();
+}
+
+function removeComposeImage(i){
+  composeImages.splice(i,1);
+  renderComposeImages();
+}
+
+function handleComposePhotos(e){
+  const files = Array.from(e.target.files || []);
+  const room = 2 - composeImages.length;
+  if(files.length > room) toast('Можно прикрепить максимум 2 фото', 'error');
+  files.slice(0, room).forEach(file=>{
+    if(!file.type.startsWith('image/')){ toast('Можно прикреплять только изображения','error'); return; }
+    if(file.size > 500 * 1024){ toast('Фото должно быть до 500 КБ','error'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      composeImages.push(reader.result);
+      renderComposeImages();
+    };
+    reader.readAsDataURL(file);
+  });
+  e.target.value = '';
+}
+
+function setComposeType(t){
+  const hidden = document.getElementById('compose-type');
+  if(!hidden) return;
+  if(t==='official' && !AUTH.isOfficial()){ return; }
+  hidden.value = t;
+  document.querySelectorAll('#compose-toggle .compose-toggle-btn').forEach(b=>{
+    b.classList.toggle('active', b.dataset.type===t);
+  });
+}
+
+function submitPost(){
+  if(!ME){ location.href='login.html'; return; }
+  const ta = document.getElementById('compose-text');
+  const body = ta.value.trim();
+  const type = document.getElementById('compose-type').value;
+  if(!body && !composeImages.length){ toast('Напишите что-нибудь или добавьте фото','error'); return; }
+  const r = DB.addPost(ME.u, body, type, composeImages);
+  if(r.ok){
+    ta.value=''; ta.style.height='auto';
+    composeImages = [];
+    renderComposeImages();
+    document.getElementById('compose-count').textContent='0';
+    document.getElementById('compose-submit').disabled=true;
+    toast('Опубликовано');
+    if(type==='official'){ switchTab('official'); return; }
+    refreshFeed();
+  } else {
+    toast(r.msg,'error');
+  }
+}
+
+/* ── tabs ── */
+let currentTab = initialTab;
+
+const TABS = [
+  {key:'feed',     label:'Главная'},
+  {key:'official', label:'Официальное'},
+];
+if(ME){
+  TABS.push({key:'notifs', label:'Уведомления'});
+}
+
+function renderTabs(){
+  document.getElementById('page-tabs').innerHTML = TABS.map(t =>
+    `<button class="tab${t.key===currentTab?' active':''}" onclick="switchTab('${t.key}')">${t.label}${t.key==='notifs' && ME && DB.unreadCount(ME.u)>0?` <span class="nav-badge" style="position:static;background:var(--accent);color:#000">${DB.unreadCount(ME.u)}</span>`:''}</button>`
+  ).join('');
+  document.getElementById('page-title').textContent =
+    (TABS.find(t=>t.key===currentTab)||{}).label || 'Главная';
+}
+
+function switchTab(tab){
+  currentTab = tab;
+  // compose доступен только в feed/official (для official только если право есть)
+  const canCompose = ME && (tab==='feed' || (tab==='official' && AUTH.isOfficial()));
+  composeBoxWrap.style.display = canCompose ? '' : 'none';
+  // если переключились на official, выставляем тип
+  if(tab==='official' && AUTH.isOfficial()){
+    setComposeType('official');
+  } else if(tab==='feed'){
+    setComposeType('feed');
+  }
+  if(tab==='notifs' && ME){
+    DB.markNotifsRead(ME.u);
+  }
+  renderTabs();
+  refreshFeed();
+}
+
+renderTabs();
+
+function refreshFeed(){
+  const c = document.getElementById('feed-container');
+  if(currentTab==='feed'){
+    const posts = DB.getPosts();
+    if(!posts.length){
+      c.innerHTML = `<div class="empty">${DB.esc(DB.C('feed.empty'))}</div>`;
+      return;
+    }
+    c.innerHTML = posts.map(p=>DB.postCardHTML(p, ME?ME.u:null)).join('');
+  } else if(currentTab==='official'){
+    const posts = DB.getPosts('official');
+    if(!posts.length){
+      c.innerHTML = `<div class="empty">${DB.esc(DB.C('official.empty'))}</div>`;
+      return;
+    }
+    c.innerHTML = posts.map(p=>DB.postCardHTML(p, ME?ME.u:null)).join('');
+  } else if(currentTab==='notifs'){
+    renderNotifs(c);
+  }
+}
+
+function renderNotifs(c){
+  if(!ME){ c.innerHTML='<div class="empty">Войдите, чтобы видеть уведомления.</div>'; return; }
+  const notifs = DB.getNotifs(ME.u);
+  if(!notifs.length){
+    c.innerHTML = `<div class="empty">${DB.esc(DB.C('notif.empty'))}</div>`;
+    return;
+  }
+  const LABELS = {
+    like: 'лайкнул ваш пост',
+    comment: 'ответил на ваш пост',
+    dm: 'написал вам сообщение',
+  };
+  const ICONS = AUTH.ICONS;
+  c.innerHTML = notifs.map(n=>{
+    const from = AUTH.findUser(n.fromId) || {u:n.fromId, name:n.fromId};
+    const action = n.postId
+      ? `openPost('${n.postId}')`
+      : n.type==='dm'
+        ? `openDM('${AUTH.esc(from.u)}')`
+        : `location.href='profile.html?u=${encodeURIComponent(from.u)}'`;
+    const iconHTML = n.type==='like'
+      ? `<div class="notif-icon like">${ICONS.heart}</div>`
+      : n.type==='comment'
+        ? `<div class="notif-icon comment">${ICONS.comment}</div>`
+        : `<div class="notif-icon dm">${ICONS.mail}</div>`;
+    return `<div class="notif${n.read?'':' unread'}" onclick="${action}">
+      ${iconHTML}
+      <div class="notif-body">
+        ${AUTH.avatarHTML(from,'sm')}
+        <div class="notif-text">
+          <b>${AUTH.esc(from.name)}</b> ${LABELS[n.type]||n.type}
+          <div style="color:var(--muted);font-size:13px;margin-top:2px">${DB.timeAgo(n.ts)}</div>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+/* первый рендер */
+switchTab(currentTab);
+
+/* обновляем счётчики раз в 15 сек */
+if(ME) setInterval(()=>{
+  renderTabs();
+}, 15000);
+
+/* ── модал поста ── */
+window._openPostId = null;
+
+function openPost(postId){
+  const post = DB.getPost(postId);
+  if(!post){ toast('Пост не найден','error'); return; }
+  window._openPostId = postId;
+  const author = AUTH.findUser(post.authorId) || {u:post.authorId,name:post.authorId,role:'citizen'};
+  const likes = Array.isArray(post.likes) ? post.likes : [];
+  const comments = Array.isArray(post.comments) ? post.comments : [];
+  const liked = ME && likes.includes(ME.u);
+  const canDelete = ME && (ME.u===post.authorId || AUTH.isAdmin());
+
+  document.getElementById('modal-post-body').innerHTML = `
+    <article class="post" style="border-bottom:1px solid var(--border)">
+      <a href="profile.html?u=${encodeURIComponent(author.u)}">${AUTH.avatarHTML(author)}</a>
+      <div class="post-col">
+        <div class="post-head">
+          <a class="post-name" href="profile.html?u=${encodeURIComponent(author.u)}">${AUTH.esc(author.name)}</a>
+          ${AUTH.roleBadgeHTML(author)}
+          <span class="post-handle">@${AUTH.esc(author.u)}</span>
+        </div>
+        ${post.body ? `<div class="post-text" style="font-size:17px;line-height:1.4;margin-top:6px">${DB.nl2br(post.body)}</div>` : ''}
+        ${DB.postImagesHTML(post)}
+        <div style="color:var(--muted);font-size:14px;margin:12px 0;border-bottom:1px solid var(--border-soft);padding-bottom:12px">
+          ${AUTH.esc(DB.timeFull(post.ts))}
+        </div>
+        <div class="post-acts" style="border-bottom:1px solid var(--border-soft);padding-bottom:8px">
+          <button class="post-act comment" onclick="document.getElementById('modal-comment-text').focus()">
+            <span class="pa-icon">${AUTH.ICONS.comment}</span>
+            <span>${comments.length||''}</span>
+          </button>
+          <button class="post-act like${liked?' liked':''}" onclick="toggleLike('${post.id}')">
+            <span class="pa-icon">${AUTH.ICONS.heart}</span>
+            <span>${likes.length||''}</span>
+          </button>
+          ${ME && ME.u!==post.authorId ? `<button class="post-act dm" onclick="openDM('${AUTH.esc(author.u)}')"><span class="pa-icon">${AUTH.ICONS.send}</span></button>` : '<span></span>'}
+          ${canDelete ? `<button class="post-act more" onclick="confirmDeletePost('${post.id}')"><span class="pa-icon">${AUTH.ICONS.trash}</span></button>` : '<span></span>'}
+        </div>
+      </div>
+    </article>
+  `;
+  renderComments(postId);
+  document.getElementById('modal-compose-wrap').style.display = ME ? '' : 'none';
+  document.getElementById('post-modal').classList.add('open');
+  document.body.style.overflow='hidden';
+}
+
+function renderComments(postId){
+  const post = DB.getPost(postId);
+  if(!post) return;
+  const c = document.getElementById('modal-comments');
+  const comments = Array.isArray(post.comments) ? post.comments : [];
+  if(!comments.length){
+    c.innerHTML = '<div class="empty" style="padding:24px">Комментариев пока нет.</div>';
+    return;
+  }
+  c.innerHTML = comments.map(cm=>DB.commentHTML(cm, postId, ME?ME.u:null)).join('');
+}
+
+function submitComment(){
+  if(!ME){ location.href='login.html'; return; }
+  const ta = document.getElementById('modal-comment-text');
+  const body = ta.value.trim();
+  if(!body){ toast('Напишите комментарий','error'); return; }
+  const r = DB.addComment(window._openPostId, ME.u, body);
+  if(r.ok){
+    ta.value='';
+    document.getElementById('modal-comment-count').textContent='0/500';
+    openPost(window._openPostId);
+    refreshFeed();
+  } else {
+    toast(r.msg, 'error');
+  }
+}
+
+document.getElementById('modal-comment-text').addEventListener('input',(e)=>{
+  document.getElementById('modal-comment-count').textContent = e.target.value.length+'/500';
+});
+
+function closeModal(e){
+  if(e && e.target !== document.getElementById('post-modal')) return;
+  document.getElementById('post-modal').classList.remove('open');
+  document.body.style.overflow='';
+  window._openPostId = null;
+}
+
+document.addEventListener('keydown',(e)=>{
+  if(e.key==='Escape') closeModal();
+});
+</script>
+</body>
+</html>

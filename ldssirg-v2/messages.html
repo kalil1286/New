@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сообщения / ЛДССИРГ</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="flag.png">
+</head>
+<body>
+
+<div id="app-root"></div>
+
+<script src="storage.js"></script>
+<script src="auth.js"></script>
+<script src="db.js"></script>
+<script src="ui.js"></script>
+<script>
+DB.init();
+const ME = AUTH.current();
+
+UI.setupLayout({
+  active: 'messages',
+  mainClass: 'dm',
+  noRight: true,
+  mainHTML: `
+    <div class="dm-list" id="dm-list-wrap">
+      <div class="dm-list-head">
+        <span>Сообщения</span>
+        <button class="icon-btn" onclick="toggleNewDM()" title="Новое сообщение">${AUTH ? AUTH.ICONS.plus : '+'}</button>
+      </div>
+      <div class="dm-new-panel" id="dm-new-panel" style="display:none">
+        <input type="text" id="new-dm-input" placeholder="@логин гражданина" onkeydown="if(event.key==='Enter') startDM()">
+        <div class="dm-new-err" id="dm-new-err" style="display:none"></div>
+      </div>
+      <div class="dm-list-body" id="conv-list"></div>
+    </div>
+
+    <div class="dm-conv" id="dm-conv">
+      <div class="dm-empty" id="dm-empty">
+        <h2>Выберите беседу</h2>
+        <p>Или начните новую, нажав «+»</p>
+      </div>
+      <div id="dm-open" style="display:none;flex-direction:column;height:100%;flex:1">
+        <div class="dm-conv-head" id="conv-head"></div>
+        <div class="dm-msgs" id="dm-msgs"></div>
+        <div class="dm-input-row">
+          <textarea class="dm-input" id="dm-input" rows="1" placeholder="Начните новое сообщение"
+            onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault();sendMessage();}"
+            oninput="autoGrowInput(this);updateSendState()"></textarea>
+          <button class="dm-send" id="dm-send-btn" onclick="sendMessage()" disabled>${AUTH.ICONS.send}</button>
+        </div>
+      </div>
+    </div>
+  `
+});
+
+if(!ME){
+  document.getElementById('main-content').innerHTML = `
+    <div class="empty-big" style="grid-column:1/-1">
+      <h2>Войдите, чтобы общаться</h2>
+      <p>Личные сообщения доступны зарегистрированным гражданам.</p>
+      <a class="btn" href="login.html?back=messages.html">Войти</a>
+    </div>`;
+}
+
+let currentPartner = null;
+const params = new URLSearchParams(location.search);
+const initUser = params.get('u');
+
+if(ME){
+  renderConvList();
+  if(initUser && initUser !== ME.u){
+    const target = AUTH.findUser(initUser);
+    if(target){ openConv(target.u); }
+  }
+}
+
+function renderConvList(){
+  if(!ME) return;
+  const convs = DB.getUserConvs(ME.u);
+  const el = document.getElementById('conv-list');
+  if(!convs.length){
+    el.innerHTML = `<div class="empty">Диалогов нет.<br>Нажмите «+», чтобы начать.</div>`;
+    return;
+  }
+  el.innerHTML = convs.map(c=>{
+    const other = AUTH.findUser(c.otherId) || {u:c.otherId, name:c.otherId};
+    const lastText = c.last ? AUTH.esc(c.last.body.slice(0,60)) + (c.last.body.length>60?'…':'') : '';
+    const fromMe = c.last && c.last.fromId===ME.u;
+    const isActive = currentPartner === c.otherId;
+    return `<div class="dm-item${isActive?' active':''}${c.unread>0?' unread':''}" onclick="openConv('${AUTH.esc(c.otherId)}')">
+      ${AUTH.avatarHTML(other)}
+      <div class="dm-item-body">
+        <div class="dm-item-top">
+          <span class="dm-item-name">${AUTH.esc(other.name)} ${AUTH.roleBadgeHTML(other)}</span>
+          <span class="dm-item-time">${c.last?DB.timeAgo(c.last.ts):''}</span>
+        </div>
+        <div class="dm-item-prev">${fromMe?'<span style="color:var(--muted)">Вы: </span>':''}${lastText||'<span style="color:var(--muted)">Нет сообщений</span>'}</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function openConv(partnerId){
+  if(!ME) return;
+  const partner = AUTH.findUser(partnerId);
+  if(!partner){ toast('Пользователь не найден','error'); return; }
+  currentPartner = partner.u;
+
+  DB.markDMsRead(ME.u, partner.u);
+  renderConvList();
+
+  document.getElementById('dm-empty').style.display = 'none';
+  const openEl = document.getElementById('dm-open');
+  openEl.style.display = 'flex';
+
+  document.getElementById('conv-head').innerHTML = `
+    <a href="profile.html?u=${encodeURIComponent(partner.u)}">${AUTH.avatarHTML(partner)}</a>
+    <div class="info">
+      <a class="name" href="profile.html?u=${encodeURIComponent(partner.u)}">${AUTH.esc(partner.name)} ${AUTH.roleBadgeHTML(partner)}</a>
+      <div class="handle">@${AUTH.esc(partner.u)}</div>
+    </div>
+  `;
+
+  renderMessages();
+  document.getElementById('dm-input').focus();
+  updateSendState();
+
+  // Обновляем URL без перезагрузки
+  history.replaceState({}, '', 'messages.html?u='+encodeURIComponent(partner.u));
+}
+
+function renderMessages(){
+  if(!currentPartner) return;
+  const conv = DB.getConv(ME.u, currentPartner);
+  const el = document.getElementById('dm-msgs');
+  if(!conv.messages.length){
+    el.innerHTML = `<div style="text-align:center;color:var(--muted);font-size:14px;padding:32px">
+      Начните беседу — отправьте первое сообщение
+    </div>`;
+    return;
+  }
+
+  // Группируем по дням
+  let html = '';
+  let lastDate = '';
+  let lastSender = null;
+  let lastTs = 0;
+  conv.messages.forEach((m, i)=>{
+    const mine = m.fromId === ME.u;
+    const d = new Date(m.ts);
+    const dateKey = d.toDateString();
+    if(dateKey !== lastDate){
+      html += `<div style="text-align:center;color:var(--muted);font-size:12px;padding:14px 0 8px">
+        ${d.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'})}
+      </div>`;
+      lastDate = dateKey;
+      lastSender = null;
+    }
+    // Если прошло больше 5 минут или смена отправителя — показываем время
+    const showTime = (m.ts - lastTs > 5*60*1000) || lastSender !== m.fromId;
+    if(showTime && i>0){
+      html += `<div class="dm-time${mine?' mine':''}" style="text-align:${mine?'right':'left'};margin-top:6px">${d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})}</div>`;
+    }
+    html += `<div class="dm-bubble ${mine?'mine':'theirs'}">${DB.nl2br(m.body)}</div>`;
+    lastSender = m.fromId;
+    lastTs = m.ts;
+  });
+  el.innerHTML = html;
+  el.scrollTop = el.scrollHeight;
+}
+
+function sendMessage(){
+  if(!currentPartner) return;
+  const inp = document.getElementById('dm-input');
+  const body = inp.value.trim();
+  if(!body) return;
+  const r = DB.sendDM(ME.u, currentPartner, body);
+  if(r.ok){
+    inp.value = '';
+    inp.style.height = '40px';
+    updateSendState();
+    renderMessages();
+    renderConvList();
+  } else {
+    toast(r.msg,'error');
+  }
+}
+
+function updateSendState(){
+  const inp = document.getElementById('dm-input');
+  document.getElementById('dm-send-btn').disabled = !inp.value.trim();
+}
+
+function autoGrowInput(ta){
+  ta.style.height = 'auto';
+  ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
+}
+
+function toggleNewDM(){
+  const p = document.getElementById('dm-new-panel');
+  const willShow = p.style.display === 'none';
+  p.style.display = willShow ? '' : 'none';
+  if(willShow) document.getElementById('new-dm-input').focus();
+  document.getElementById('dm-new-err').style.display = 'none';
+}
+
+function startDM(){
+  const inp = document.getElementById('new-dm-input');
+  const err = document.getElementById('dm-new-err');
+  const val = inp.value.trim().replace(/^@/,'');
+  err.style.display = 'none';
+  if(!val){ err.textContent='Введите логин'; err.style.display=''; return; }
+  if(val.toLowerCase() === ME.u.toLowerCase()){ err.textContent='Нельзя писать себе'; err.style.display=''; return; }
+  const target = AUTH.findUser(val);
+  if(!target){ err.textContent='Такого гражданина нет'; err.style.display=''; return; }
+  document.getElementById('dm-new-panel').style.display='none';
+  inp.value = '';
+  openConv(target.u);
+}
+
+/* Авто-обновление списка раз в 5 сек чтобы новые сообщения подтягивались */
+if(ME){
+  setInterval(()=>{
+    renderConvList();
+    if(currentPartner) renderMessages();
+  }, 5000);
+}
+</script>
+</body>
+</html>

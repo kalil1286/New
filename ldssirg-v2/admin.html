@@ -1,0 +1,263 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Администрирование / ЛДССИРГ</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="flag.png">
+</head>
+<body>
+
+<div id="app-root"></div>
+
+<script src="storage.js"></script>
+<script src="auth.js"></script>
+<script src="db.js"></script>
+<script src="ui.js"></script>
+<script>
+DB.init();
+const ME = AUTH.current();
+
+UI.setupLayout({
+  active: 'admin',
+  mainHTML: `
+    <div class="header">
+      <div class="header-title">Администрирование</div>
+      <div class="tabs" id="admin-tabs"></div>
+    </div>
+    <div id="admin-content"></div>
+  `
+});
+
+if(!ME || !AUTH.isAdmin()){
+  document.getElementById('main-content').innerHTML = `
+    <div class="empty-big">
+      <h2>Доступ запрещён</h2>
+      <p>Только для администраторов.</p>
+      <a class="btn" href="login.html">На главную</a>
+    </div>`;
+}
+
+const ADMIN_TABS = [
+  {key:'posts', label:'Посты'},
+  {key:'users', label:'Граждане'},
+  {key:'texts', label:'Тексты'},
+  {key:'danger', label:'Опасно'},
+];
+
+let currentAdminTab = 'posts';
+
+function renderAdminTabs(){
+  document.getElementById('admin-tabs').innerHTML = ADMIN_TABS.map(t =>
+    `<button class="tab${t.key===currentAdminTab?' active':''}" onclick="setAdminTab('${t.key}')">${t.label}</button>`
+  ).join('');
+}
+
+function setAdminTab(tab){
+  currentAdminTab = tab;
+  renderAdminTabs();
+  const c = document.getElementById('admin-content');
+  if(tab==='posts') renderAdminPosts(c);
+  else if(tab==='users') renderAdminUsers(c);
+  else if(tab==='texts') renderAdminTexts(c);
+  else if(tab==='danger') renderAdminDanger(c);
+}
+
+if(ME && AUTH.isAdmin()){
+  renderAdminTabs();
+  setAdminTab('posts');
+}
+
+/* ── Посты ── */
+function renderAdminPosts(c){
+  const posts = DB.getPosts();
+  if(!posts.length){ c.innerHTML='<div class="empty">Постов нет.</div>'; return; }
+  c.innerHTML = posts.slice(0,100).map(p=>{
+    const a = AUTH.findUser(p.authorId) || {u:p.authorId, name:p.authorId};
+    const typeLbl = p.type==='official'?'<span style="color:#1d9bf0;font-size:12px;font-weight:600">OFFICIAL</span>':'<span style="color:var(--muted);font-size:12px">post</span>';
+    return `<div class="admin-row">
+      ${AUTH.avatarHTML(a,'sm')}
+      <div class="info">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <a href="profile.html?u=${encodeURIComponent(a.u)}" style="color:var(--text-strong);font-weight:700">${AUTH.esc(a.name)}</a>
+          <span style="color:var(--muted);font-size:13px">@${AUTH.esc(a.u)} · ${DB.timeAgo(p.ts)}</span>
+          ${typeLbl}
+        </div>
+        <div style="color:var(--text);font-size:14px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${AUTH.esc(p.body.slice(0,140))}</div>
+      </div>
+      <div class="actions">
+        <button class="btn btn-ghost btn-sm" onclick="adminPin('${p.id}',${!p.pinned})">${p.pinned?'Открепить':'Закрепить'}</button>
+        <button class="btn btn-danger btn-sm" onclick="adminDeletePost('${p.id}')">Удалить</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function adminDeletePost(id){
+  if(!confirm('Удалить пост?')) return;
+  DB.deletePost(id,ME.u);
+  toast('Пост удалён');
+  setAdminTab('posts');
+}
+function adminPin(id,val){
+  DB.pinPost(id,val);
+  toast(val?'Закреплён':'Откреплён');
+  setAdminTab('posts');
+}
+
+/* ── Граждане ── */
+function renderAdminUsers(c){
+  const users = AUTH.listUsers();
+  c.innerHTML = `
+    <div class="admin-section">
+      <h3>Заблокировать гражданина</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input type="text" id="ban-user" class="input" placeholder="@логин" style="width:180px">
+        <input type="text" id="ban-reason" class="input" placeholder="Причина" style="flex:1;min-width:160px">
+        <button class="btn btn-danger" onclick="doBan()">Заблокировать</button>
+      </div>
+      <div style="margin-top:14px;color:var(--muted);font-size:13px;line-height:1.5">
+        <div><span style="color:#1d9bf0;font-weight:700">✓ Галочка</span> — синяя метка верификации. Не даёт прав, только украшает профиль.</div>
+        <div><span style="color:#1d9bf0;font-weight:700">→ Представитель</span> — может публиковать в разделе «Официальное».</div>
+        <div><span style="color:#f4212e;font-weight:700">→ Админ</span> — полный доступ к этой панели.</div>
+      </div>
+    </div>
+  ` + users.map(u=>{
+    const supreme = !!u.supreme;
+    return `<div class="admin-row">
+      ${AUTH.avatarHTML(u,'sm')}
+      <div class="info">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <a href="profile.html?u=${encodeURIComponent(u.u)}" style="color:var(--text-strong);font-weight:700">${AUTH.esc(u.name)}</a>
+          ${AUTH.roleBadgeHTML(u)}
+          ${u.banned?'<span style="color:var(--danger);font-size:12px">⊘ заблокирован</span>':''}
+        </div>
+        <div style="color:var(--muted);font-size:13px">@${AUTH.esc(u.u)} · с ${new Date(u.created||0).toLocaleDateString('ru-RU')}</div>
+        ${u.banReason?`<div style="color:var(--danger);font-size:12px;margin-top:2px">${AUTH.esc(u.banReason)}</div>`:''}
+      </div>
+      ${supreme ? '<span style="color:#f5a524;font-size:13px">неприкосновенен</span>' : `
+        <div class="actions">
+          <button class="btn btn-ghost btn-sm" onclick="doVerify('${AUTH.esc(u.u)}',${u.verified?'false':'true'})">${u.verified?'⊘ Снять галочку':'✓ Дать галочку'}</button>
+          ${u.role!=='citizen'?`<button class="btn btn-ghost btn-sm" onclick="setRole('${AUTH.esc(u.u)}','citizen')">→ Гражданин</button>`:''}
+          ${u.role!=='official'?`<button class="btn btn-ghost btn-sm" onclick="setRole('${AUTH.esc(u.u)}','official')">→ Представитель</button>`:''}
+          ${u.role!=='admin'?`<button class="btn btn-ghost btn-sm" onclick="setRole('${AUTH.esc(u.u)}','admin')">→ Админ</button>`:''}
+          ${u.banned?`<button class="btn btn-ghost btn-sm" onclick="doUnban('${AUTH.esc(u.u)}')">Разблокировать</button>`:''}
+          <button class="btn btn-danger btn-sm" onclick="doDeleteUser('${AUTH.esc(u.u)}')">Удалить</button>
+        </div>
+      `}
+    </div>`;
+  }).join('');
+}
+
+function doBan(){
+  const u = document.getElementById('ban-user').value.trim().replace(/^@/,'');
+  const r = document.getElementById('ban-reason').value.trim();
+  if(!u){ toast('Введите логин','error'); return; }
+  const res = AUTH.banUser(u, r);
+  if(res.ok){ toast('Заблокирован'); setAdminTab('users'); }
+  else toast(res.msg,'error');
+}
+function doUnban(u){
+  AUTH.unbanUser(u);
+  toast('Разблокирован');
+  setAdminTab('users');
+}
+function setRole(u, role){
+  const r = AUTH.setRole(u, role);
+  if(r.ok){ toast('Роль изменена'); setAdminTab('users'); }
+  else toast(r.msg, 'error');
+}
+function doVerify(u, val){
+  const r = AUTH.setVerified(u, val);
+  if(r.ok){ toast(val?'Галочка выдана':'Галочка снята'); setAdminTab('users'); }
+  else toast(r.msg, 'error');
+}
+function doDeleteUser(u){
+  if(!confirm('Удалить '+u+'? Это необратимо.')) return;
+  AUTH.deleteUser(u);
+  toast('Удалён');
+  setAdminTab('users');
+}
+
+/* ── Тексты ── */
+function renderAdminTexts(c){
+  const defaults = DB.getContentDefaults();
+  const keys = Object.keys(defaults);
+  c.innerHTML = `<div class="admin-section">
+    <h3>Тексты сайта</h3>
+    <div style="color:var(--muted);font-size:13px;margin-bottom:12px">Эти строки используются по всему сайту. Стрелка ↺ сбрасывает к стандартному значению.</div>
+    ${keys.map(k=>`
+      <div style="margin-bottom:12px">
+        <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:4px;font-family:ui-monospace,monospace">${k}</label>
+        <div style="display:flex;gap:6px;align-items:flex-start">
+          <textarea data-key="${k}" class="input" rows="2" style="flex:1;font-size:14px">${AUTH.esc(DB.C(k))}</textarea>
+          <button class="btn btn-ghost btn-sm" onclick="resetTextKey('${k}')" title="Сброс">↺</button>
+        </div>
+      </div>
+    `).join('')}
+    <div style="display:flex;gap:8px;margin-top:16px">
+      <button class="btn" onclick="saveTexts()">Сохранить</button>
+      <button class="btn btn-ghost" onclick="if(confirm('Сбросить все тексты?')){DB.resetContent();setAdminTab('texts');toast('Сброшено');}">Сбросить всё</button>
+    </div>
+  </div>`;
+}
+
+function saveTexts(){
+  const obj = {};
+  document.querySelectorAll('[data-key]').forEach(el=>{ obj[el.dataset.key] = el.value; });
+  DB.setContent(obj);
+  toast('Тексты сохранены');
+}
+function resetTextKey(k){
+  const defaults = DB.getContentDefaults();
+  DB.setContent({[k]: defaults[k]});
+  setAdminTab('texts');
+}
+
+/* ── Опасно ── */
+function renderAdminDanger(c){
+  c.innerHTML = `<div class="admin-section">
+    <div class="danger-card">
+      <h4>Удалить все посты</h4>
+      <p>Удалит все посты, комментарии и лайки. Необратимо.</p>
+      <button class="btn btn-danger" onclick="dangerClearPosts()">Удалить все посты</button>
+    </div>
+    <div class="danger-card">
+      <h4>Очистить уведомления и ЛС</h4>
+      <p>Удалит все уведомления и личные сообщения всех пользователей.</p>
+      <button class="btn btn-danger" onclick="dangerClearMessages()">Очистить</button>
+    </div>
+    <div class="danger-card">
+      <h4>Полный сброс</h4>
+      <p>Удалит всё: пользователей (кроме президента), посты, ЛС, уведомления, настройки.</p>
+      <button class="btn btn-danger" onclick="dangerFullReset()">Полный сброс</button>
+    </div>
+  </div>`;
+}
+
+function dangerClearPosts(){
+  if(!confirm('Удалить ВСЕ посты? Это необратимо.')) return;
+  APP_STORAGE.remove('ldssirg_v2_posts');
+  toast('Посты удалены');
+  setAdminTab('posts');
+}
+function dangerClearMessages(){
+  if(!confirm('Удалить все уведомления и ЛС?')) return;
+  APP_STORAGE.remove('ldssirg_v2_notifs');
+  APP_STORAGE.remove('ldssirg_v2_dms');
+  toast('Очищено');
+}
+function dangerFullReset(){
+  if(!confirm('ПОЛНЫЙ СБРОС? Все данные кроме Эль Президенте будут удалены!')) return;
+  if(!confirm('Точно? Последнее предупреждение.')) return;
+  ['ldssirg_v2_posts','ldssirg_v2_notifs','ldssirg_v2_dms','ldssirg_v2_content','ldssirg_v2_users']
+    .forEach(k=>APP_STORAGE.remove(k));
+  localStorage.removeItem('ldssirg_v2_session');
+  toast('Сброшено. Перезагрузка...');
+  setTimeout(()=>location.href='login.html', 1000);
+}
+</script>
+</body>
+</html>
+

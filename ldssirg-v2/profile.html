@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Профиль / ЛДССИРГ</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="flag.png">
+</head>
+<body>
+
+<div id="app-root"></div>
+
+<!-- Модал поста -->
+<div class="modal-overlay" id="post-modal" onclick="closeModal(event)">
+  <div class="modal" onclick="event.stopPropagation()">
+    <div class="modal-head">
+      <button class="modal-close" onclick="closeModal()">✕</button>
+      <h3>Пост</h3>
+    </div>
+    <div id="modal-post-body"></div>
+    <div id="modal-comments"></div>
+    <div id="modal-compose-wrap" style="display:none">
+      <div class="compose" style="border-top:1px solid var(--border)">
+        <div id="modal-ava"></div>
+        <div class="compose-body">
+          <textarea id="modal-comment-text" maxlength="500" rows="2" placeholder="Ваш ответ..."></textarea>
+          <div class="compose-bar">
+            <div class="compose-meta"><span id="modal-comment-count">0/500</span></div>
+            <button class="btn" onclick="submitComment()">Ответить</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="storage.js"></script>
+<script src="auth.js"></script>
+<script src="db.js"></script>
+<script src="ui.js"></script>
+<script>
+DB.init();
+const ME = AUTH.current();
+
+const params = new URLSearchParams(location.search);
+const uname = params.get('u') || (ME && ME.u) || null;
+if(!uname){ location.href='login.html'; }
+
+const TARGET = uname ? AUTH.findUser(uname) : null;
+let profileTab = 'posts';
+
+UI.setupLayout({
+  active: ME && TARGET && ME.u===TARGET.u ? 'profile' : 'home',
+  mainHTML: `
+    <div class="header">
+      <div class="header-title">
+        <button class="back-btn" onclick="history.length>1?history.back():location.href='login.html'" title="Назад">←</button>
+        <div>
+          <div id="hdr-name"></div>
+          <span class="ht-sub" id="hdr-count"></span>
+        </div>
+      </div>
+    </div>
+
+    <div id="profile-root"></div>
+  `
+});
+
+if(!TARGET){
+  document.getElementById('profile-root').innerHTML = `
+    <div class="empty-big">
+      <h2>Пользователь не найден</h2>
+      <p>Возможно, его удалили или ссылка неверна.</p>
+      <a class="btn" href="login.html">На главную</a>
+    </div>`;
+} else {
+  if(ME) document.getElementById('modal-ava').innerHTML = AUTH.avatarHTML(ME,'sm');
+  document.title = TARGET.name + ' (@' + TARGET.u + ') / ЛДССИРГ';
+  renderProfile();
+}
+
+function renderProfile(){
+  if(!TARGET) return;
+  document.getElementById('hdr-name').textContent = TARGET.name;
+  const postsCount = DB.getPosts().filter(p=>p.authorId===TARGET.u).length;
+  document.getElementById('hdr-count').textContent = postsCount + ' постов';
+
+  const root = document.getElementById('profile-root');
+
+  // аватар (только голова Minecraft, без полного скина)
+  const mc = (TARGET.mcName||'').trim();
+  const avaHTML = mc
+    ? `<img class="mc-head" src="https://mc-heads.net/avatar/${encodeURIComponent(mc)}/256" alt="" onerror="this.parentNode.textContent='${AUTH.esc((TARGET.name||TARGET.u)[0].toUpperCase())}'">`
+    : AUTH.esc((TARGET.name||TARGET.u)[0].toUpperCase());
+
+  const isMe = ME && ME.u===TARGET.u;
+  const actions = isMe
+    ? `<button class="btn btn-ghost" onclick="toggleEdit(true)">Изменить профиль</button>`
+    : ME
+      ? `<button class="btn btn-ghost" onclick="openDM('${AUTH.esc(TARGET.u)}')">Сообщение</button>`
+      : '';
+
+  const allPosts = DB.getPosts().filter(p=>p.authorId===TARGET.u);
+  const totalLikes = allPosts.reduce((s,p)=>s+(Array.isArray(p.likes)?p.likes.length:0),0);
+  const joined = new Date(TARGET.created||0).toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
+
+  root.innerHTML = `
+    <div class="profile-banner"></div>
+    <div class="profile-meta">
+      <div class="profile-top-row">
+        <div class="profile-ava">${avaHTML}</div>
+        <div class="profile-actions">${actions}</div>
+      </div>
+      <div class="profile-name">${AUTH.esc(TARGET.name)} ${AUTH.roleBadgeHTML(TARGET)}</div>
+      <div class="profile-handle">@${AUTH.esc(TARGET.u)}${TARGET.banned?' · <span style="color:var(--danger)">заблокирован</span>':''}</div>
+      ${TARGET.bio ? `<div class="profile-bio">${DB.nl2br(TARGET.bio)}</div>` : ''}
+      <div class="profile-meta-row">
+        ${mc ? `<span>⛏ Minecraft: <b style="color:var(--text)">${AUTH.esc(mc)}</b></span>` : ''}
+        <span>Зарегистрирован: ${joined}</span>
+      </div>
+      <div class="profile-stats">
+        <span><b>${allPosts.length}</b> <span style="color:var(--muted)">постов</span></span>
+        <span><b>${totalLikes}</b> <span style="color:var(--muted)">лайков получено</span></span>
+      </div>
+    </div>
+
+    ${isMe ? `
+    <div id="edit-form" class="edit-form" style="display:none">
+      <h3 style="margin:0 0 4px;color:var(--text-strong);font-size:18px">Редактировать профиль</h3>
+      <label>Отображаемое имя</label>
+      <input type="text" id="edit-name" class="input" maxlength="40" value="${AUTH.esc(TARGET.name||'')}">
+      <label>О себе</label>
+      <textarea id="edit-bio" class="input" rows="3" maxlength="200" placeholder="Расскажите о себе">${AUTH.esc(TARGET.bio||'')}</textarea>
+      <label>Ник в Minecraft <span style="font-size:11px">(для аватара)</span></label>
+      <input type="text" id="edit-mc" class="input" maxlength="16" value="${AUTH.esc(TARGET.mcName||'')}" placeholder="Notch">
+      <div style="display:flex;gap:8px;margin-top:16px">
+        <button class="btn" onclick="saveProfile()">Сохранить</button>
+        <button class="btn btn-ghost" onclick="toggleEdit(false)">Отмена</button>
+      </div>
+    </div>` : ''}
+
+    <div class="tabs">
+      <button class="tab active" id="tab-posts" onclick="showProfileTab('posts')">Посты</button>
+      <button class="tab" id="tab-likes" onclick="showProfileTab('likes')">Лайки</button>
+    </div>
+
+    <div id="profile-posts"></div>
+  `;
+
+  showProfileTab(profileTab);
+}
+
+function toggleEdit(show){
+  const el = document.getElementById('edit-form');
+  if(el) el.style.display = show ? '' : 'none';
+}
+
+function saveProfile(){
+  const name = document.getElementById('edit-name').value;
+  const bio = document.getElementById('edit-bio').value;
+  const mcName = document.getElementById('edit-mc').value;
+  const r = AUTH.updateProfile({name, bio, mcName});
+  if(r.ok){
+    toast('Профиль сохранён');
+    // Обновляем локальную копию
+    Object.assign(TARGET, r.user);
+    renderProfile();
+  } else {
+    toast(r.msg, 'error');
+  }
+}
+
+function showProfileTab(tab){
+  profileTab = tab;
+  document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
+  const activeBtn = document.getElementById('tab-'+tab);
+  if(activeBtn) activeBtn.classList.add('active');
+
+  const c = document.getElementById('profile-posts');
+  let posts;
+  if(tab==='posts'){
+    posts = DB.getPosts().filter(p=>p.authorId===TARGET.u);
+    if(!posts.length){ c.innerHTML='<div class="empty">Постов пока нет.</div>'; return; }
+  } else {
+    posts = DB.getPosts().filter(p=>Array.isArray(p.likes) && p.likes.includes(TARGET.u));
+    if(!posts.length){ c.innerHTML='<div class="empty">Лайков пока нет.</div>'; return; }
+  }
+  c.innerHTML = posts.map(p=>DB.postCardHTML(p, ME?ME.u:null)).join('');
+}
+
+/* ── модал поста (унифицирован) ── */
+window._openPostId = null;
+
+function openPost(postId){
+  const post = DB.getPost(postId);
+  if(!post){ toast('Пост не найден','error'); return; }
+  window._openPostId = postId;
+  const author = AUTH.findUser(post.authorId) || {u:post.authorId,name:post.authorId,role:'citizen'};
+  const likes = Array.isArray(post.likes) ? post.likes : [];
+  const comments = Array.isArray(post.comments) ? post.comments : [];
+  const liked = ME && likes.includes(ME.u);
+  const canDelete = ME && (ME.u===post.authorId || AUTH.isAdmin());
+  document.getElementById('modal-post-body').innerHTML = `
+    <article class="post" style="border-bottom:1px solid var(--border)">
+      <a href="profile.html?u=${encodeURIComponent(author.u)}">${AUTH.avatarHTML(author)}</a>
+      <div class="post-col">
+        <div class="post-head">
+          <a class="post-name" href="profile.html?u=${encodeURIComponent(author.u)}">${AUTH.esc(author.name)}</a>
+          ${AUTH.roleBadgeHTML(author)}
+          <span class="post-handle">@${AUTH.esc(author.u)}</span>
+        </div>
+        ${post.body ? `<div class="post-text" style="font-size:17px;line-height:1.4;margin-top:6px">${DB.nl2br(post.body)}</div>` : ''}
+        ${DB.postImagesHTML(post)}
+        <div style="color:var(--muted);font-size:14px;margin:12px 0;border-bottom:1px solid var(--border-soft);padding-bottom:12px">
+          ${AUTH.esc(DB.timeFull(post.ts))}
+        </div>
+        <div class="post-acts" style="border-bottom:1px solid var(--border-soft);padding-bottom:8px">
+          <button class="post-act comment" onclick="document.getElementById('modal-comment-text').focus()">
+            <span class="pa-icon">${AUTH.ICONS.comment}</span><span>${comments.length||''}</span>
+          </button>
+          <button class="post-act like${liked?' liked':''}" onclick="toggleLike('${post.id}')">
+            <span class="pa-icon">${AUTH.ICONS.heart}</span><span>${likes.length||''}</span>
+          </button>
+          ${ME && ME.u!==post.authorId ? `<button class="post-act dm" onclick="openDM('${AUTH.esc(author.u)}')"><span class="pa-icon">${AUTH.ICONS.send}</span></button>` : '<span></span>'}
+          ${canDelete ? `<button class="post-act more" onclick="confirmDeletePost('${post.id}')"><span class="pa-icon">${AUTH.ICONS.trash}</span></button>` : '<span></span>'}
+        </div>
+      </div>
+    </article>`;
+  renderComments(postId);
+  document.getElementById('modal-compose-wrap').style.display = ME ? '' : 'none';
+  document.getElementById('post-modal').classList.add('open');
+  document.body.style.overflow='hidden';
+}
+
+function renderComments(postId){
+  const post = DB.getPost(postId);
+  if(!post) return;
+  const c = document.getElementById('modal-comments');
+  const comments = Array.isArray(post.comments) ? post.comments : [];
+  c.innerHTML = comments.length
+    ? comments.map(cm=>DB.commentHTML(cm, postId, ME?ME.u:null)).join('')
+    : '<div class="empty" style="padding:24px">Комментариев пока нет.</div>';
+}
+
+function submitComment(){
+  if(!ME){ location.href='login.html'; return; }
+  const ta = document.getElementById('modal-comment-text');
+  const r = DB.addComment(window._openPostId, ME.u, ta.value.trim());
+  if(r.ok){
+    ta.value='';
+    document.getElementById('modal-comment-count').textContent='0/500';
+    openPost(window._openPostId);
+    showProfileTab(profileTab);
+  } else { toast(r.msg,'error'); }
+}
+
+document.getElementById('modal-comment-text').addEventListener('input',(e)=>{
+  document.getElementById('modal-comment-count').textContent = e.target.value.length+'/500';
+});
+
+function closeModal(e){
+  if(e && e.target !== document.getElementById('post-modal')) return;
+  document.getElementById('post-modal').classList.remove('open');
+  document.body.style.overflow='';
+  window._openPostId = null;
+}
+
+document.addEventListener('keydown',(e)=>{ if(e.key==='Escape') closeModal(); });
+
+function refreshFeed(){ if(TARGET) showProfileTab(profileTab); }
+</script>
+</body>
+</html>
